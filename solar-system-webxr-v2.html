@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Интерактивна Слънчева система – WebXR</title>
+<style>
+:root{--bg:#04060d;--fg:#e8ecf7;--card:rgba(10,15,32,.86);--ac:#7fd4ff}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+canvas{display:block;touch-action:none}
+#ui{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top,0px) + 12px) 12px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;pointer-events:none}
+#ui>*{pointer-events:auto}
+button{font:inherit;background:#1c2748;color:var(--fg);border:1px solid #ffffff33;border-radius:8px;padding:7px 12px;cursor:pointer}
+button:hover:not(:disabled),button:focus-visible,button.on{border-color:var(--ac);outline:none}
+button.on{background:#2f6f94}
+button:disabled{opacity:.45;cursor:not-allowed}
+#st{font-size:.82rem;opacity:.85;max-width:46ch}
+#info{position:fixed;left:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 12px);width:min(400px,calc(100% - 24px));max-height:62vh;overflow:auto;box-sizing:border-box;background:var(--card);border-radius:14px;padding:12px 16px}
+#info h2{margin:0 0 4px;color:var(--ac);font-size:1.2rem}
+#info p{margin:3px 0;font-size:.9rem;line-height:1.4}
+.row{display:flex;align-items:center;gap:8px;margin:6px 0}.row span{flex:1;font-size:.9rem}.row b{min-width:62px;text-align:center}
+.bar{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+#msg{margin-top:8px;font-size:.85rem;color:#ffd27f;min-height:1.2em}
+</style>
+</head>
+<body>
+<div id="ui">
+  <button id="bv" disabled>Влез във VR</button>
+  <button id="ba" disabled>Смесена реалност</button>
+  <span id="st">Проверявам WebXR…</span>
+</div>
+<div id="info"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const D=[
+{n:'Слънце',r:.6,d:0,c:0xffc233,t:'Звездата в центъра на системата.',f:['Диаметър: 1 392 700 км','Повърхност: около 5 500 °C','Съдържа 99,8 % от масата на системата']},
+{n:'Меркурий',r:.09,d:1.3,c:0x9a9a9a,t:'Най-малката и най-близката до Слънцето планета.',f:['Диаметър: 4 879 км','Година: 88 земни дни','Луни: няма']},
+{n:'Венера',r:.16,d:1.8,c:0xe3b66b,t:'Най-горещата планета – плътна атмосфера от въглероден диоксид.',f:['Диаметър: 12 104 км','Година: 225 земни дни','Луни: няма']},
+{n:'Земя',r:.17,d:2.4,c:0x3f7fd6,t:'Единствената позната планета с живот.',f:['Диаметър: 12 742 км','Година: 365,25 дни','Луни: 1']},
+{n:'Марс',r:.12,d:3,c:0xc65a3a,t:'Червената планета с най-високия вулкан в системата.',f:['Диаметър: 6 779 км','Година: 687 земни дни','Луни: 2']},
+{n:'Юпитер',r:.42,d:4.1,c:0xd2a77a,t:'Най-голямата планета – газов гигант.',f:['Диаметър: 139 820 км','Година: 11,9 земни години','Луни: над 90']},
+{n:'Сатурн',r:.36,d:5.3,c:0xe0cb93,t:'Известна с пръстените си от лед и скали.',f:['Диаметър: 116 460 км','Година: 29,4 земни години','Луни: над 100'],ring:1},
+{n:'Уран',r:.25,d:6.3,c:0x8fd8dc,t:'Ледена планета, която се върти „на една страна“.',f:['Диаметър: 50 724 км','Година: 84 земни години','Луни: над 25']},
+{n:'Нептун',r:.24,d:7.2,c:0x3a55d6,t:'Най-далечната планета, с най-силните ветрове.',f:['Диаметър: 49 244 км','Година: 165 земни години','Луни: над 15']}
+];
+const RM=[333000,.055,.815,1,.107,317.8,95.2,14.5,17.1],GM0=2.56,TN=260;
+const $=id=>document.getElementById(id),info=$('info'),st=$('st'),V=THREE.Vector3,cl=(x,a,b)=>Math.max(a,Math.min(b,x));
+const sc=new THREE.Scene(),cam=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,.01,300);
+const R=new THREE.WebGLRenderer({antialias:true,alpha:true});
+R.setPixelRatio(Math.min(devicePixelRatio,2));R.setSize(innerWidth,innerHeight);R.setClearColor(0x04060d,1);
+R.xr.enabled=true;R.xr.setReferenceSpaceType('local-floor');document.body.prepend(R.domElement);
+const G=new THREE.Group();sc.add(G);sc.add(new THREE.AmbientLight(0x505870,1));
+
+// bodies (N-body state)
+const bodies=[];
+D.forEach((o,k)=>{
+  const m=new THREE.Mesh(new THREE.SphereGeometry(o.r,40,40),k?new THREE.MeshStandardMaterial({color:o.c,roughness:.85}):new THREE.MeshBasicMaterial({color:o.c}));
+  const hit=new THREE.Mesh(new THREE.SphereGeometry(Math.max(o.r*1.8,.22),8,8),new THREE.MeshBasicMaterial({visible:false}));
+  hit.userData.k=k;m.add(hit);
+  const b={k,o,m,hit,pos:new V(),vel:new V(),base:GM0*RM[k]/333000,rs:1,vf:1,alive:true};b.G=b.base;
+  if(k){
+    b.tp=new Float32Array(TN*3);const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(b.tp,3));
+    b.tr=new THREE.Line(g,new THREE.LineBasicMaterial({color:o.c,transparent:true,opacity:.5}));b.tr.frustumCulled=false;G.add(b.tr);
+    if(o.ring){const sr=new THREE.Mesh(new THREE.RingGeometry(o.r*1.4,o.r*2.2,64),new THREE.MeshBasicMaterial({color:0xd9c28f,transparent:true,opacity:.75,side:THREE.DoubleSide}));sr.rotation.x=-Math.PI/2.4;m.add(sr)}
+  }
+  G.add(m);bodies.push(b);
+});
+const sun=bodies[0];sun.m.add(new THREE.PointLight(0xffffff,1.7,0,0));
+const mk=new THREE.Mesh(new THREE.SphereGeometry(1,16,12),new THREE.MeshBasicMaterial({color:0x7fd4ff,wireframe:true,transparent:true,opacity:.5}));
+const sp=new Float32Array(4500);
+for(let i=0;i<1500;i++){const u=Math.random()*2-1,t=Math.random()*6.283,s=Math.sqrt(1-u*u),r=60+Math.random()*30;sp.set([r*s*Math.cos(t),r*u,r*s*Math.sin(t)],i*3)}
+const sg=new THREE.BufferGeometry();sg.setAttribute('position',new THREE.BufferAttribute(sp,3));
+const stars=new THREE.Points(sg,new THREE.PointsMaterial({color:0xffffff,size:.25}));sc.add(stars);
+
+let sel=3,view='over',speed=1,paused=false,msg='',held=null,AR=false;
+const rad=b=>b.o.r*b.rs*(b.k?1:.8);
+function clrTrail(b){if(!b.tp)return;for(let i=0;i<TN;i++)b.tp.set([b.pos.x,b.pos.y,b.pos.z],i*3);b.tr.geometry.attributes.position.needsUpdate=true}
+function balance(){const P=new V();bodies.forEach(b=>{if(b.k&&b.alive)P.addScaledVector(b.vel,b.G)});sun.vel.copy(P).multiplyScalar(-1/sun.G)}
+function reset(){
+  bodies.forEach(b=>{b.G=b.base;b.rs=1;b.vf=1;b.alive=true;b.m.visible=true;if(b.tr)b.tr.visible=true;b.m.scale.setScalar(1);
+    if(b.k){const a=Math.random()*6.283;b.pos.set(b.o.d*Math.cos(a),0,b.o.d*Math.sin(a));b.vel.set(-Math.sin(a),0,Math.cos(a)).multiplyScalar(Math.sqrt(sun.G/b.o.d));clrTrail(b)}});
+  sun.pos.set(0,0,0);balance();held=null;msg='Системата е нулирана';
+}
+function setOrbit(b,r){
+  r=cl(r,.8,14);const rel=new V().subVectors(b.pos,sun.pos);if(rel.lengthSq()<1e-6)rel.set(1,0,0);
+  rel.setLength(r);b.pos.copy(sun.pos).add(rel);
+  b.vel.set(-rel.z,0,rel.x).normalize().multiplyScalar(Math.sqrt(sun.G/r)*b.vf).add(sun.vel);clrTrail(b);
+}
+const ac=new V(),dv=new V();
+function hide(b){b.m.visible=false;if(b.tr)b.tr.visible=false}
+function merge(a,b){
+  const big=a.G>=b.G?a:b,sm=big===a?b:a;
+  big.vel.multiplyScalar(big.G).addScaledVector(sm.vel,sm.G).multiplyScalar(1/(big.G+sm.G));big.G+=sm.G;
+  sm.alive=false;hide(sm);if(held&&held.b===sm)held=null;
+  msg='Сблъсък: '+sm.o.n+' се слива с '+big.o.n;if(sel===sm.k)select(big.k);
+}
+function step(h){
+  const L=bodies.filter(b=>b.alive),fixed=b=>held&&held.b===b;
+  for(const a of L){
+    ac.set(0,0,0);
+    for(const b of L)if(b!==a){dv.subVectors(b.pos,a.pos);const r2=dv.lengthSq()+.0004;ac.addScaledVector(dv,b.G/(r2*Math.sqrt(r2)))}
+    if(!fixed(a))a.vel.addScaledVector(ac,h);
+  }
+  for(const a of L)if(!fixed(a))a.pos.addScaledVector(a.vel,h);
+  for(let i=0;i<L.length;i++)for(let j=i+1;j<L.length;j++){
+    const a=L[i],b=L[j];if(a.alive&&b.alive&&a.pos.distanceTo(b.pos)<(rad(a)+rad(b))*.8)merge(a,b);
+  }
+  L.forEach(b=>{if(b.k&&b.alive&&b.pos.length()>60){b.alive=false;hide(b);msg=b.o.n+' напусна системата'}});
+}
+
+// UI actions
+const PR=[['size','Размер'],['mass','Маса'],['orbit','Орбита (ед.)'],['vf','Орб. скорост'],['time','Време']];
+function val(p){
+  const b=bodies[sel];
+  if(p==='time')return '×'+speed.toFixed(2);
+  if(!b)return '';
+  if(p==='size')return '×'+b.rs.toFixed(2);
+  if(p==='mass'){const m=b.G/b.base;return '×'+m.toFixed(m<10?2:0)}
+  if(!b.k)return '—';
+  return p==='orbit'?b.pos.distanceTo(sun.pos).toFixed(1):'×'+b.vf.toFixed(1);
+}
+function act(p,s){
+  const b=bodies[sel];
+  if(p==='time')speed=cl(speed*(s>0?1.5:1/1.5),.05,16);
+  else if(b){
+    if(p==='size')b.rs=cl(b.rs*(s>0?1.25:.8),.2,8);
+    if(p==='mass'){b.G=cl(b.G*(s>0?1.5:1/1.5),b.base*.01,b.base*(b.k?3000:30));balance()}
+    if(b.k&&p==='orbit'){setOrbit(b,b.pos.distanceTo(sun.pos)*(s>0?1.12:.89));balance()}
+    if(b.k&&p==='vf'){b.vf=cl(+(b.vf+.1*s).toFixed(1),.1,1.8);setOrbit(b,b.pos.distanceTo(sun.pos));balance()}
+  }
+  vals();draw();
+}
+const VW=[['over','Общ'],['top','Отгоре'],['follow','Следване']];
+function setView(v){
+  view=v;if(v==='top'){pit=1.5}else if(v==='over'){pit=.5}else if(sel<0)sel=3;
+  zoom=1;refresh();
+}
+function togglePause(){paused=!paused;refresh()}
+function doReset(){reset();refresh()}
+function select(k){
+  sel=k;const b=bodies[k];b.m.add(mk);mk.scale.setScalar(b.o.r*1.4);refresh();
+}
+function refresh(){
+  const b=bodies[sel];
+  let h='<h2>'+b.o.n+'</h2><p>'+b.o.t+'</p>'+b.o.f.map(s=>'<p>'+s+'</p>').join('');
+  h+=PR.filter(([p])=>b.k||(p!=='orbit'&&p!=='vf')).map(([p,l])=>'<div class="row"><span>'+l+'</span><button onclick="act(\''+p+'\',-1)">−</button><b id="v_'+p+'"></b><button onclick="act(\''+p+'\',1)">+</button></div>').join('');
+  h+='<div class="bar">'+VW.map(([v,l])=>'<button class="'+(view===v?'on':'')+'" onclick="setView(\''+v+'\')">'+l+'</button>').join('')+'</div>';
+  h+='<div class="bar"><button onclick="togglePause()">'+(paused?'Старт':'Пауза')+'</button><button onclick="doReset()">Нулирай</button></div><div id="msg"></div>';
+  info.innerHTML=h;vals();draw();
+}
+function vals(){PR.forEach(([p])=>{const e=$('v_'+p);if(e)e.textContent=val(p)});const m=$('msg');if(m)m.textContent=msg}
+
+// VR panel (canvas texture with clickable buttons)
+const W=720,H=760,cv=document.createElement('canvas');cv.width=W;cv.height=H;const cx=cv.getContext('2d');
+const tex=new THREE.CanvasTexture(cv);
+const panel=new THREE.Mesh(new THREE.PlaneGeometry(.66,.697),new THREE.MeshBasicMaterial({map:tex,transparent:true}));
+panel.position.set(-.85,1.25,-.9);panel.rotation.y=.7;panel.visible=false;sc.add(panel);
+let btns=[];
+function wrap(t,x,y,w,lh){let l='';t.split(' ').forEach(wd=>{const n=l?l+' '+wd:wd;if(cx.measureText(n).width>w&&l){cx.fillText(l,x,y);y+=lh;l=wd}else l=n});cx.fillText(l,x,y);return y+lh}
+function btn(x,y,w,h,t,fn,on){cx.fillStyle=on?'#2f6f94':'#1c2748';cx.fillRect(x,y,w,h);cx.fillStyle='#e8ecf7';cx.textAlign='center';cx.fillText(t,x+w/2,y+h/2+9);cx.textAlign='left';btns.push({x,y,w,h,fn})}
+function draw(){
+  if(!panel.visible)return;
+  btns=[];const b=bodies[sel];
+  cx.clearRect(0,0,W,H);cx.fillStyle='rgba(10,15,32,.92)';cx.fillRect(0,0,W,H);
+  cx.fillStyle='#7fd4ff';cx.font='bold 38px sans-serif';cx.fillText(b.o.n,24,56);
+  cx.fillStyle='#e8ecf7';cx.font='24px sans-serif';
+  let y=wrap(b.o.t,24,96,670,30);b.o.f.forEach(s=>{cx.fillText(s,24,y);y+=30});
+  cx.font='bold 28px sans-serif';
+  PR.forEach(([p,l],i)=>{
+    const ry=285+i*58,off=!b.k&&(p==='orbit'||p==='vf');
+    cx.fillStyle=off?'#667':'#e8ecf7';cx.font='26px sans-serif';cx.fillText(l,24,ry+33);
+    if(off){cx.textAlign='center';cx.fillText('—',540,ry+33);cx.textAlign='left';return}
+    btn(400,ry,70,46,'−',()=>act(p,-1));
+    cx.fillStyle='#e8ecf7';cx.textAlign='center';cx.fillText(val(p),540,ry+33);cx.textAlign='left';
+    btn(610,ry,70,46,'+',()=>act(p,1));
+  });
+  cx.font='26px sans-serif';
+  VW.forEach(([v,l],i)=>btn(24+i*225,585,210,50,l,()=>setView(v),view===v));
+  btn(24,650,210,50,paused?'Старт':'Пауза',togglePause);btn(249,650,210,50,'Нулирай',doReset);
+  cx.fillStyle='#ffd27f';cx.font='22px sans-serif';wrap(msg,24,728,670,26);
+  tex.needsUpdate=true;
+}
+function press(uv){const x=uv.x*W,y=(1-uv.y)*H;for(const b of btns)if(x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h){b.fn();break}}
+
+// controllers: trigger = select / press, grip = grab
+const ray=new THREE.Raycaster(),tm=new THREE.Matrix4(),tmp=new V();
+function setRay(c){tm.identity().extractRotation(c.matrixWorld);ray.ray.origin.setFromMatrixPosition(c.matrixWorld);ray.ray.direction.set(0,0,-1).applyMatrix4(tm)}
+function rayPick(){
+  const hs=ray.intersectObjects([panel,...bodies.map(b=>b.hit)],false);
+  for(const h of hs){
+    if(h.object===panel){if(panel.visible){press(h.uv);return}continue}
+    const b=bodies[h.object.userData.k];if(b.alive){select(b.k);return}
+  }
+}
+function release(){
+  if(!held)return;const b=held.b;held=null;
+  setOrbit(b,b.pos.distanceTo(sun.pos));balance();msg=b.o.n+': нова орбита на '+b.pos.distanceTo(sun.pos).toFixed(1)+' ед.';vals();draw();
+}
+for(let i=0;i<2;i++){
+  const c=R.xr.getController(i);
+  c.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V(),new V(0,0,-3)]),new THREE.LineBasicMaterial({color:0x7fd4ff})));
+  c.addEventListener('selectstart',()=>{setRay(c);rayPick()});
+  c.addEventListener('squeezestart',()=>{
+    setRay(c);const h=ray.intersectObjects(bodies.slice(1).map(b=>b.hit),false).find(h=>bodies[h.object.userData.k].alive);
+    if(h){held={b:bodies[h.object.userData.k],c};select(held.b.k);msg='Грабнато – пусни за нова орбита'}
+  });
+  c.addEventListener('squeezeend',release);
+  sc.add(c);
+}
+
+// desktop / touch camera
+let yaw=.6,pit=.5,zoom=1,dist=12,dn=null;const tgt=new V(),Z0=new V();
+R.domElement.addEventListener('pointerdown',e=>{dn={x:e.clientX,y:e.clientY,m:0}});
+addEventListener('pointermove',e=>{if(!dn)return;const dx=e.clientX-dn.x,dy=e.clientY-dn.y;dn.m+=Math.abs(dx)+Math.abs(dy);yaw-=dx*.005;pit=cl(pit+dy*.005,-1.2,1.52);dn.x=e.clientX;dn.y=e.clientY});
+addEventListener('pointerup',e=>{if(dn&&dn.m<6){ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:-(e.clientY/innerHeight)*2+1},cam);rayPick()}dn=null});
+addEventListener('wheel',e=>{zoom=cl(zoom*(1+e.deltaY*.001),.3,3)},{passive:true});
+addEventListener('resize',()=>{if(R.xr.isPresenting)return;cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();R.setSize(innerWidth,innerHeight)});
+
+// WebXR
+async function go(mode){
+  try{const s=await navigator.xr.requestSession(mode,{optionalFeatures:['local-floor','bounded-floor']});AR=mode==='immersive-ar';await R.xr.setSession(s)}
+  catch(e){st.textContent='Не успях да стартирам сесията: '+e.message}
+}
+R.xr.addEventListener('sessionstart',()=>{panel.visible=true;stars.visible=!AR;R.setClearColor(0x04060d,AR?0:1);draw()});
+R.xr.addEventListener('sessionend',()=>{G.position.set(0,0,0);G.scale.setScalar(1);G.rotation.x=0;panel.visible=false;stars.visible=true;R.setClearColor(0x04060d,1);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();R.setSize(innerWidth,innerHeight)});
+$('bv').onclick=()=>go('immersive-vr');$('ba').onclick=()=>go('immersive-ar');
+if(!navigator.xr)st.textContent='WebXR не е наличен. Отвори страницата по HTTPS в Meta Quest Browser.';
+else Promise.all(['immersive-vr','immersive-ar'].map(m=>navigator.xr.isSessionSupported(m).catch(()=>false))).then(([v,a])=>{
+  $('bv').disabled=!v;$('ba').disabled=!a;
+  st.textContent=v||a?'WebXR е наличен – избери режим.':'Това устройство не поддържа WebXR сесии. Разглеждай на екрана или отвори в Meta Quest Browser.';
+});
+
+reset();select(3);
+let last=0,lastUI=0,fc=0;
+const pp=new V();
+R.setAnimationLoop(t=>{
+  const dt=Math.min((t-last)/1000,.05);last=t;
+  if(R.xr.isPresenting){
+    const s=R.xr.getSession();
+    if(s)s.inputSources.forEach(x=>{const a=x.gamepad&&x.gamepad.axes;if(a&&a.length>3&&Math.abs(a[3])>.3)speed=cl(speed-a[3]*dt*3,.05,16)});
+  }
+  if(held){tmp.setFromMatrixPosition(held.c.matrixWorld);G.worldToLocal(tmp);held.b.pos.copy(tmp);held.b.vel.set(0,0,0)}
+  if(!paused&&speed>0){
+    const rem=dt*speed,n=Math.min(40,Math.max(1,Math.ceil(rem/.004))),h=rem/n;
+    for(let i=0;i<n;i++)step(h);
+    bodies.forEach(b=>{b.m.rotation.y+=dt*speed*.6});
+  }
+  fc++;
+  bodies.forEach(b=>{
+    if(!b.alive)return;b.m.position.copy(b.pos);b.m.scale.setScalar(b.rs);
+    if(b.tp&&fc%2===0){b.tp.copyWithin(0,3);b.tp.set([b.pos.x,b.pos.y,b.pos.z],(TN-1)*3);b.tr.geometry.attributes.position.needsUpdate=true}
+  });
+  const fb=bodies[sel];
+  if(R.xr.isPresenting){
+    let S=.2,rx=0;pp.set(0,1.3,-1.5);
+    if(view==='top')rx=Math.PI/2;
+    if(view==='follow'){S=.12/(fb.o.r*fb.rs);pp.set(0,1.3,-1).addScaledVector(fb.pos,-S)}
+    G.rotation.x+=(rx-G.rotation.x)*.08;
+    const s0=G.scale.x;G.scale.setScalar(s0+(S-s0)*.08);G.position.lerp(pp,view==='follow'?.2:.08);
+  }else{
+    tgt.lerp(view==='follow'?fb.pos:Z0,.12);
+    const dd=(view==='follow'?Math.max(.7,fb.o.r*fb.rs*9):12)*zoom;dist+=(dd-dist)*.1;
+    cam.position.set(tgt.x+Math.sin(yaw)*Math.cos(pit)*dist,tgt.y+Math.sin(pit)*dist,tgt.z+Math.cos(yaw)*Math.cos(pit)*dist);cam.lookAt(tgt);
+  }
+  if(t-lastUI>400){lastUI=t;vals();if(R.xr.isPresenting)draw()}
+  R.render(sc,cam);
+});
+</script>
+</body>
+</html>
